@@ -11,3 +11,6 @@ docker-compose.override.yml
 # 파이썬
 __pycache__/
 *.pyc
+
+# 개인 발표 메모
+발표/

@@ -1,0 +1,6 @@
+{"event_time": "2026-12-08T00:21:51.646+09:00", "tool": "DE_FE_70-02", "toolgroup": "DE_FE_70", "area": "Dry_Etch", "status": "DOWN", "reason": "BREAKDOWN", "event_id": "t0000000676"}
+{"event_time": "2026-12-08T00:33:47.093+09:00", "tool": "Litho_BE_110-21", "toolgroup": "Litho_BE_110", "area": "Litho", "status": "UP", "reason": "REPAIRED", "down_min": 1671.57, "event_id": "t0000001038"}
+{"event_time": "2026-12-08T00:34:01.490+09:00", "tool": "DE_FE_70-02", "toolgroup": "DE_FE_70", "area": "Dry_Etch", "status": "UP", "reason": "REPAIRED", "down_min": 12.16, "event_id": "t0000001049"}
+{"event_time": "2026-12-08T00:34:53.673+09:00", "tool": "LithoTrack_FE_95-38", "toolgroup": "LithoTrack_FE_95", "area": "Litho", "status": "DOWN", "reason": "BREAKDOWN", "event_id": "t0000001065"}
+{"event_time": "2026-12-08T00:41:33.135+09:00", "tool": "LithoTrack_FE_95-24", "toolgroup": "LithoTrack_FE_95", "area": "Litho", "status": "UP", "reason": "REPAIRED", "down_min": 1000.19, "event_id": "t0000001240"}
+{"event_time": "2026-12-08T00:44:53.451+09:00", "tool": "Diffusion_FE_100-01", "toolgroup": "Diffusion_FE_100", "area": "Diffusion", "status": "DOWN", "reason": "BREAKDOWN", "event_id": "t0000001324"}

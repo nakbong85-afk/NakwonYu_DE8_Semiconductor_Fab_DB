@@ -1,0 +1,121 @@
+# 가상 팹 실시간 파이프라인 — 로컬(Docker Desktop) 구성
+#
+#   docker compose up -d          # 켜기
+#   docker compose down           # 끄기 (데이터는 볼륨에 남음)
+#   docker compose down -v        # 끄고 데이터까지 지우기
+#
+# 지금(3회차 준비): Kafka 3 broker(KRaft) + 토픽 생성 + Kafka UI
+# 다음에 붙일 것: Spark(4회차), Airflow(5회차), Prometheus/Grafana(6회차), FastAPI(7회차)
+#
+# 포트: 9092~9094 Kafka(호스트의 생성기용), 8085 Kafka UI. 모두 127.0.0.1에만 연다.
+# 8080/8081은 다른 주차 컨테이너가 쓰고 있어 피했다.
+name: fabpipe
+
+x-kafka: &kafka
+  image: apache/kafka:3.7.0
+  restart: unless-stopped
+
+x-kafka-env: &kafka-env
+  CLUSTER_ID: "ZmFicGlwZS1rYWZrYS0wMQ"
+  KAFKA_PROCESS_ROLES: broker,controller
+  KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka-1:19093,2@kafka-2:19093,3@kafka-3:19093
+  KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+  KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT
+  KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+  KAFKA_LOG_DIRS: /var/lib/kafka/data
+  KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+  # 브로커 1대가 죽어도 쓰기가 계속되도록: 복제 3, 최소 동기 복제 2
+  KAFKA_DEFAULT_REPLICATION_FACTOR: 3
+  KAFKA_MIN_INSYNC_REPLICAS: 2
+  KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+  KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 3
+  KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 2
+  KAFKA_LOG_RETENTION_HOURS: 168
+  KAFKA_HEAP_OPTS: "-Xms512m -Xmx512m"
+
+services:
+  kafka-1:
+    <<: *kafka
+    container_name: fab-kafka-1
+    hostname: kafka-1
+    ports: ["127.0.0.1:9092:9092"]
+    environment:
+      <<: *kafka-env
+      KAFKA_NODE_ID: 1
+      KAFKA_LISTENERS: INTERNAL://:29092,CONTROLLER://:19093,EXTERNAL://:9092
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-1:29092,EXTERNAL://localhost:9092
+    volumes: [kafka-1-data:/var/lib/kafka/data]
+
+  kafka-2:
+    <<: *kafka
+    container_name: fab-kafka-2
+    hostname: kafka-2
+    ports: ["127.0.0.1:9093:9093"]
+    environment:
+      <<: *kafka-env
+      KAFKA_NODE_ID: 2
+      KAFKA_LISTENERS: INTERNAL://:29092,CONTROLLER://:19093,EXTERNAL://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-2:29092,EXTERNAL://localhost:9093
+    volumes: [kafka-2-data:/var/lib/kafka/data]
+
+  kafka-3:
+    <<: *kafka
+    container_name: fab-kafka-3
+    hostname: kafka-3
+    ports: ["127.0.0.1:9094:9094"]
+    environment:
+      <<: *kafka-env
+      KAFKA_NODE_ID: 3
+      KAFKA_LISTENERS: INTERNAL://:29092,CONTROLLER://:19093,EXTERNAL://:9094
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-3:29092,EXTERNAL://localhost:9094
+    volumes: [kafka-3-data:/var/lib/kafka/data]
+
+  # 토픽 만들기 (한 번 돌고 끝남)
+  #   fab.lot-events   6 파티션 — 양이 가장 많다(하루 4만 건). key = lot_id
+  #   fab.measurements 3 파티션 — key = lot_id
+  #   fab.tool-status  3 파티션 — key = 장비 이름
+  kafka-init:
+    image: apache/kafka:3.7.0
+    container_name: fab-kafka-init
+    restart: "no"
+    depends_on: [kafka-1, kafka-2, kafka-3]
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        B=kafka-1:29092,kafka-2:29092,kafka-3:29092
+        until [ "$$(/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server $$B 2>/dev/null | grep -c '(id: ')" = "3" ]; do
+          echo "브로커 3대를 기다리는 중..."; sleep 3
+        done
+        for t in "fab.lot-events 6" "fab.measurements 3" "fab.tool-status 3"; do
+          set -- $$t
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server $$B --create --if-not-exists \
+            --topic $$1 --partitions $$2 --replication-factor 3
+        done
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server $$B --describe | grep -E "^Topic"
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:v0.7.2
+    container_name: fab-kafka-ui
+    restart: unless-stopped
+    depends_on: [kafka-1, kafka-2, kafka-3]
+    ports: ["127.0.0.1:8085:8080"]
+    environment:
+      KAFKA_CLUSTERS_0_NAME: fabpipe
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka-1:29092,kafka-2:29092,kafka-3:29092
+
+  # 가상 팹 이벤트 생성기. up 으로는 켜지지 않고(profile), 필요할 때 run 으로 돌린다.
+  #   docker compose run --rm generator --speed 60 --days 0        # 실제 1초 = 팹 1분, 끝없이
+  #   docker compose run --rm generator --speed 0 --days 1         # 하루치를 최대 속도로
+  generator:
+    build: {context: ., dockerfile: generator/Dockerfile}
+    image: fabpipe-generator:latest
+    profiles: [tools]
+    depends_on: [kafka-1, kafka-2, kafka-3]
+    environment:
+      TZ: Asia/Seoul
+    entrypoint: ["python", "/app/generator/fab_sim.py", "--kafka", "kafka-1:29092,kafka-2:29092,kafka-3:29092"]
+
+volumes:
+  kafka-1-data:
+  kafka-2-data:
+  kafka-3-data:

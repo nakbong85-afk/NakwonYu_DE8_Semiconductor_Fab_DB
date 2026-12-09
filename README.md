@@ -72,7 +72,7 @@ SMT2020 엑셀은 처음에 한 번만 JSON으로 바꾼다(`generator/build_mod
 ## 파이프라인 흐름
 
 ```mermaid
-flowchart LR
+flowchart TB
     X["SMT2020 엑셀<br/>제품 route · 장비 · 고장 규칙"] -->|"build_model.py (1회)"| M["model/lvhm.json"]
     M --> G["생성기 fab_sim.py<br/>이산 사건 시뮬레이션"]
     G -->|"acks=all + idempotence"| K[("Kafka 3 broker<br/>lot-events · measurements · tool-status")]

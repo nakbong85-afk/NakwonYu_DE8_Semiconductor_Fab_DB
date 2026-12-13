@@ -3,6 +3,9 @@ data/smt2020/*.xlsx
 sample/*.jsonl
 !sample/*.sample.jsonl
 
+# 수집기가 저장한 파일
+storage/
+
 # 비밀·로컬 설정
 .env
 *.env

@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>가상 팹 실시간</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f5f5f4; --surface: #ffffff; --line: #e4e4e2; --track: #ececea;
+  --ink: #191919; --ink2: #666666;
+  --series: #257de0; --idle: #d9d9d6; --critical: #dc3c3d; --warning: #fbb315; --good: #0aac23;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #111111; --surface: #191919; --line: #2e2e2e; --track: #2a2a2a;
+    --ink: #efefef; --ink2: #9c9c9c;
+    --series: #338ced; --idle: #3d3d3d;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink);
+       font: 15px/1.5 "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; }
+main { max-width: 1400px; margin: 0 auto; padding: 20px 24px 40px; }
+h1 { font-size: 22px; margin: 0; font-weight: 600; }
+h2 { font-size: 16px; margin: 0; font-weight: 600; }
+.note { color: var(--ink2); font-size: 13px; margin: 2px 0 12px; }
+header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 20px; margin-bottom: 16px; }
+#clock { font-size: 18px; font-variant-numeric: tabular-nums; }
+#status { color: var(--ink2); }
+#status::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%;
+                  background: var(--idle); margin-right: 7px; }
+#status.on::before { background: var(--good); }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; min-width: 0; }
+.row { display: grid; gap: 14px; margin-bottom: 14px; }
+.pipe { grid-template-columns: 1fr 24px 1fr 24px 1fr 24px 1fr; align-items: stretch; }
+.arrow { align-self: center; text-align: center; color: var(--ink2); font-size: 20px; }
+.kpis { grid-template-columns: repeat(5, 1fr); }
+.mid { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+.low { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.label { color: var(--ink2); font-size: 13px; }
+.big { font-size: 26px; font-weight: 600; line-height: 1.3; }
+.sub { color: var(--ink2); font-size: 13px; min-height: 20px; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; color: var(--ink2); margin-bottom: 12px; }
+.legend i { display: inline-block; width: 11px; height: 11px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+.area { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 10px; padding: 5px 0; font-size: 13px; }
+.area .n { color: var(--ink2); font-size: 12px; }
+.cells { display: flex; flex-wrap: wrap; gap: 2px; align-content: flex-start; }
+.t { width: 12px; height: 12px; border-radius: 2px; background: var(--idle); }
+.t.s1 { background: var(--series); }
+.t.s2 { background: var(--critical); position: relative; }
+.t.s2::after { content: "×"; position: absolute; inset: 0; color: #fff; font: 700 12px/11px Arial, sans-serif; text-align: center; }
+.t:hover { outline: 2px solid var(--ink); }
+.q { padding: 7px 0; border-top: 1px solid var(--line); font-size: 13px; }
+.q:first-child { border-top: 0; }
+.q .top { display: flex; justify-content: space-between; gap: 8px; }
+.q .top b { font-weight: 600; }
+.bar { height: 7px; border-radius: 4px; background: var(--track); margin: 4px 0; overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--series); border-radius: 0 4px 4px 0; }
+.bar i.warn { background: var(--warning); }
+.bar i.over { background: var(--critical); }
+.hb { display: grid; grid-template-columns: 78px 1fr 56px; gap: 8px; align-items: center; font-size: 13px; padding: 3px 0; }
+.hb .bar { margin: 0; height: 12px; background: none; border-radius: 0; border-left: 1px solid var(--line); }
+.hb .v { text-align: right; font-variant-numeric: tabular-nums; }
+.news { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+.news li { display: grid; grid-template-columns: 40px 1fr; gap: 8px; padding: 4px 0; border-top: 1px solid var(--line); }
+.news li:first-child { border-top: 0; }
+.news time { color: var(--ink2); font-variant-numeric: tabular-nums; }
+.news .bad { color: var(--critical); font-weight: 600; }
+#latest { margin-bottom: 14px; }
+#latest-text { min-height: 23px; }
+#tip { position: fixed; pointer-events: none; background: var(--ink); color: var(--surface); font-size: 13px;
+       padding: 7px 10px; border-radius: 6px; white-space: pre-line; display: none; z-index: 5; max-width: 340px; }
+#off, #on { display: none; }
+code { font-family: "Cascadia Mono", Consolas, monospace; font-size: 13px; background: var(--track); padding: 2px 6px; border-radius: 4px; }
+svg text { fill: var(--ink2); font-size: 12px; }
+@media (max-width: 1000px) {
+  .mid, .low { grid-template-columns: minmax(0, 1fr); }
+  .kpis { grid-template-columns: repeat(2, 1fr); }
+  .pipe { grid-template-columns: repeat(2, 1fr); }
+  .arrow { display: none; }
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>가상 팹 실시간</h1>
+  <span id="clock"></span>
+  <span id="status">연결하는 중</span>
+</header>
+
+<div class="card" id="off">
+  <h2>아직 보여 줄 기록이 없습니다</h2>
+  <p>생성기를 방금 켰다면 10초쯤 기다려 주세요. 꺼져 있다면 프로젝트 폴더에서 아래 명령으로 켭니다.</p>
+  <p><code>docker compose --profile live up -d</code></p>
+</div>
+
+<div id="on">
+  <section class="row pipe">
+    <div class="card"><div class="label">1. 생성기 (가상 공장)</div><div class="big" id="p-total">–</div><div class="sub" id="p-rate"></div></div>
+    <div class="arrow">→</div>
+    <div class="card"><div class="label">2. Kafka (잠시 보관)</div><div class="big" id="p-broker">–</div><div class="sub" id="p-lot"></div></div>
+    <div class="arrow">→</div>
+    <div class="card"><div class="label">3. 수집기 (꺼내서 검사)</div><div class="big" id="p-lag">–</div><div class="sub" id="p-bad"></div></div>
+    <div class="arrow">→</div>
+    <div class="card"><div class="label">4. 파일 (storage/raw)</div><div class="big" id="p-saved">–</div><div class="sub" id="p-pct"></div></div>
+  </section>
+
+  <section class="row kpis">
+    <div class="card"><div class="label">일하는 장비</div><div class="big" id="k-busy">–</div><div class="sub" id="k-busy2"></div></div>
+    <div class="card"><div class="label">고장 난 장비</div><div class="big" id="k-down">–</div><div class="sub">생성기를 켠 뒤 고장 난 것만</div></div>
+    <div class="card"><div class="label">출하한 lot</div><div class="big" id="k-ship">–</div><div class="sub" id="k-rel"></div></div>
+    <div class="card"><div class="label">Q-time 한도를 넘긴 횟수</div><div class="big" id="k-late">–</div><div class="sub" id="k-wait"></div></div>
+    <div class="card"><div class="label">측정값 규격 이탈</div><div class="big" id="k-oos">–</div><div class="sub" id="k-met"></div></div>
+  </section>
+
+  <div class="card" id="latest"><span class="label">방금 온 기록 한 줄</span><div id="latest-text">–</div></div>
+
+  <section class="row mid">
+    <div class="card">
+      <h2>장비 지도</h2>
+      <p class="note">네모 하나가 장비 한 대입니다. 마우스를 올리면 무엇을 처리하는지 보입니다.</p>
+      <div class="legend"><span><i style="background:var(--series)"></i>일하는 중</span><span><i style="background:var(--idle)"></i>쉬는 중</span><span><i style="background:var(--critical)"></i>고장 (×)</span></div>
+      <div id="map"></div>
+    </div>
+    <div class="card">
+      <h2>Q-time이 급한 lot</h2>
+      <p class="note">앞 공정이 끝난 뒤 정해진 시간 안에 다음 공정을 시작해야 합니다. 남은 시간이 짧은 순서입니다.</p>
+      <div id="waits"></div>
+    </div>
+  </section>
+
+  <section class="row low">
+    <div class="card">
+      <h2>구역별 장비 앞 대기 시간</h2>
+      <p class="note">최근 2시간(팹 시각)에 공정을 시작한 lot의 평균</p>
+      <div id="queue"></div>
+    </div>
+    <div class="card">
+      <h2>저장을 기다리는 기록 수</h2>
+      <p class="note">최근 5분(실제 시각). 수집기를 끄면 올라가고, 다시 켜면 내려갑니다.</p>
+      <svg id="lag" width="100%" height="200" role="img" aria-label="저장을 기다리는 기록 수"></svg>
+    </div>
+    <div class="card">
+      <h2>팹에서 일어난 일</h2>
+      <p class="note">투입, 출하, 고장, 재작업, 규격 이탈, Q-time 초과</p>
+      <ul class="news" id="news"></ul>
+    </div>
+  </section>
+  <p class="note">합성 데이터입니다. 공개 팹 모델 SMT2020의 규칙으로 만든 가상 기록이고 실제 공장의 기록이 아닙니다.
+  생성기를 켠 순간에 이미 돌고 있던 장비는 다음 기록이 올 때까지 쉬는 것으로 보입니다.</p>
+</div>
+</main>
+<div id="tip"></div>
+<script>
+const KO = {Litho:"노광", Litho_Met:"노광 측정", Dry_Etch:"건식 식각", Wet_Etch:"습식 식각", Diffusion:"확산",
+            Dielectric:"절연막", TF:"박막", TF_Met:"박막 측정", Implant:"이온 주입", Planar:"평탄화", Def_Met:"결함 검사"};
+const $ = id => document.getElementById(id);
+const num = n => n == null ? "–" : n.toLocaleString("ko-KR");
+const set = (id, text) => { $(id).textContent = text; };
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const hm = iso => iso.slice(11, 16);
+const dur = m => { const a = Math.abs(m); return a >= 60 ? `${Math.floor(a / 60)}시간 ${a % 60}분` : `${a}분`; };
+let cells = [], areaN = {}, prev = "", lagPts = [], tipAt = null;
+
+async function layout() {
+  const tools = await (await fetch("/layout")).json();
+  const by = {};
+  tools.forEach(([name, area], i) => (by[area] ??= []).push(i));
+  for (const [area, ids] of Object.entries(by)) {
+    const row = el("div", "area"), head = el("div"), box = el("div", "cells"), n = el("div", "n");
+    head.append(el("div", "", KO[area] || area), n);
+    for (const i of ids) { const c = el("div", "t"); c.dataset.i = i; box.append(cells[i] = c); }
+    areaN[area] = {n, ids};
+    row.append(head, box);
+    $("map").append(row);
+  }
+}
+
+function sentence(v) {
+  const t = v.event_time.slice(11, 19), what = `${v.lot_id}(${v.product})의 ${v.step}번 단계 ${v.step_name}`;
+  if (v.event_type === "TRACK_IN") return `${t}  ${what} 시작. 장비 ${v.tool}, 장비 앞에서 ${Math.round(v.queue_min)}분 기다림.`;
+  return `${t}  ${what} 끝. 장비 ${v.tool}, ${Math.round(v.process_min)}분 걸림.`
+    + (v.qtime ? ` 다음 ${v.qtime.to_step_name} 단계를 ${dur(Math.round(v.qtime.limit_min))} 안에 시작해야 함.` : "");
+}
+
+function draw(s) {
+  $("off").style.display = s.now ? "none" : "block";
+  $("on").style.display = s.now ? "block" : "none";
+  const live = s.now && s.quiet < 15;
+  $("status").className = live ? "on" : "";
+  set("status", !s.now ? "기록을 기다리는 중" : live ? "기록이 들어오는 중" : s.quiet < 60 ? "멈춤" : `멈춤. 마지막 기록이 ${dur(Math.round(s.quiet / 60))} 전`);
+  if (!s.now) { set("clock", ""); return; }
+  set("clock", `팹 시각 ${+s.now.slice(5, 7)}월 ${+s.now.slice(8, 10)}일 ${hm(s.now)}`);
+
+  const lots = s.count["fab.lot-events"] || 0;
+  set("p-total", `${num(s.total)}건`);
+  set("p-rate", live ? `1초에 ${num(Math.round(s.rate))}건씩 만드는 중` : "지금은 만들지 않음");
+  set("p-broker", s.pipe.brokers == null ? "연결 안 됨" : `브로커 ${s.pipe.brokers}/3대`);
+  set("p-lot", `이 중 lot 기록 ${num(lots)}건`);
+  set("p-lag", s.pipe.lag == null ? "–" : `${num(s.pipe.lag)}건 남음`);
+  set("p-bad", s.pipe.rejected ? `떼어 둔 불량 묶음 ${num(s.pipe.rejected)}개` : "떼어 둔 불량 없음");
+  set("p-saved", `${num(s.saved)}건`);
+  set("p-pct", s.saved == null || !lots ? "" : `lot 기록의 ${Math.floor(100 * s.saved / lots)}%를 저장함`);
+
+  set("k-busy", `${num(s.n_busy)}대`);
+  set("k-busy2", `전체 ${num(s.tools.length)}대 중`);
+  set("k-down", `${num(s.n_down)}대`);
+  set("k-ship", `${num(s.kinds.SHIP || 0)}개`);
+  set("k-rel", `새로 들어온 lot ${num(s.kinds.RELEASE || 0)}개`);
+  set("k-late", `${num(s.late)}회`);
+  set("k-wait", `지금 시간을 재는 중 ${num(s.waiting)}건`);
+  set("k-oos", `${num(s.oos)}건`);
+  set("k-met", `측정 ${num(s.count["fab.measurements"] || 0)}건 중`);
+  if (s.latest) set("latest-text", sentence(s.latest));
+
+  for (let i = 0; i < cells.length; i++) if (s.tools[i] !== prev[i]) cells[i].className = "t s" + s.tools[i];
+  prev = s.tools;
+  for (const a of Object.values(areaN)) a.n.textContent = `${a.ids.filter(i => s.tools[i] === "1").length} / ${a.ids.length}대`;
+
+  $("waits").replaceChildren(...s.waits.map(w => {
+    const d = el("div", "q"), top = el("div", "top"), bar = el("div", "bar"), fill = el("i");
+    const pct = Math.min(100, 100 * w.used / w.limit);
+    fill.style.width = pct + "%";
+    fill.className = w.left < 0 ? "over" : pct >= 80 ? "warn" : "";
+    bar.append(fill);
+    top.append(el("b", "", w.lot), el("span", "", w.left < 0 ? `⚠ ${dur(w.left)} 넘김` : `${dur(w.left)} 남음`));
+    d.append(top, bar, el("div", "label", `${w.from} → ${w.to} (한도 ${dur(w.limit)})`));
+    return d;
+  }));
+
+  const max = Math.max(1, ...s.queue.map(q => q[1] || 0));
+  $("queue").replaceChildren(...[...s.queue].sort((a, b) => (b[1] ?? -1) - (a[1] ?? -1)).map(([a, v, n]) => {
+    const d = el("div", "hb"), bar = el("div", "bar"), fill = el("i");
+    fill.style.width = 100 * (v || 0) / max + "%";
+    bar.append(fill);
+    d.title = `${KO[a] || a}: ${n}건의 평균`;
+    d.append(el("span", "", KO[a] || a), bar, el("span", "v", v == null ? "–" : `${Math.round(v)}분`));
+    return d;
+  }));
+
+  $("news").replaceChildren(...s.news.map(([t, k, x]) => {
+    const li = el("li"), tx = el("span");
+    if (["down", "oos", "qtime", "rework"].includes(k)) tx.append(el("span", "bad", "⚠ "));
+    tx.append(x);
+    li.append(el("time", "", hm(t)), tx);
+    return li;
+  }));
+  lagChart(s.lag_hist);
+}
+
+function lagChart(h) {
+  const svg = $("lag"), W = svg.clientWidth, H = 200, L = 48, R = 10, T = 10, B = 24;
+  const end = h.length ? h[h.length - 1][0] : 0, start = end - 300;
+  h = h.filter(p => p[0] >= start);
+  const top = Math.max(10, ...h.map(p => p[1])), step = 10 ** Math.floor(Math.log10(top));
+  const gap = [0.2, 0.5, 1, 2, 5].map(k => k * step).find(k => top / k <= 4), max = Math.ceil(top / gap) * gap;
+  const x = t => L + (W - L - R) * (t - start) / 300, y = v => H - B - (H - T - B) * v / max;
+  let g = "";
+  for (let v = 0; v <= max; v += gap) g += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${num(v)}</text>`;
+  g += `<text x="${L}" y="${H - 6}">5분 전</text><text x="${W - R}" y="${H - 6}" text-anchor="end">지금</text>`;
+  lagPts = h.map(([t, v]) => [x(t), y(v), t, v]);
+  g += `<polyline fill="none" stroke="var(--series)" stroke-width="2" stroke-linejoin="round" points="${lagPts.map(p => p[0].toFixed(1) + "," + p[1].toFixed(1)).join(" ")}"/>`;
+  svg.innerHTML = g;
+}
+
+function tip(e, text) {
+  const t = $("tip");
+  t.textContent = text;
+  t.style.display = "block";
+  t.style.left = Math.min(e.clientX + 14, innerWidth - t.offsetWidth - 8) + "px";
+  t.style.top = Math.min(e.clientY + 14, innerHeight - t.offsetHeight - 8) + "px";
+}
+const hide = () => { tipAt = null; $("tip").style.display = "none"; };
+$("map").addEventListener("mousemove", async e => {
+  const i = e.target.dataset.i;
+  if (i == null) return hide();
+  if (tipAt === i) return;
+  tipAt = i;
+  const r = await fetch("/tool?i=" + i);
+  if (!r.ok || tipAt !== i) return;
+  const d = await r.json();
+  tip(e, `${d.tool} (${KO[d.area] || d.area})\n` + (d.code === "2" ? `고장, ${dur(d.down_min)}째` :
+    d.lots.length ? d.lots.map(l => `${l.lot} ${l.product} ${l.step}, ${dur(l.min)}째`).join("\n") : "쉬는 중"));
+});
+$("map").addEventListener("mouseleave", hide);
+$("lag").addEventListener("mousemove", e => {
+  if (!lagPts.length) return;
+  const x = e.clientX - $("lag").getBoundingClientRect().left;
+  const p = lagPts.reduce((a, b) => Math.abs(b[0] - x) < Math.abs(a[0] - x) ? b : a);
+  tip(e, `${new Date(p[2] * 1000).toLocaleTimeString("ko-KR")}\n${num(p[3])}건`);
+});
+$("lag").addEventListener("mouseleave", hide);
+
+async function tick() {
+  try { draw(await (await fetch("/state")).json()); }
+  catch (e) { $("status").className = ""; set("status", "화면 서버에 연결할 수 없음"); console.error(e); }
+  setTimeout(tick, 1000);
+}
+layout().then(tick);
+</script>
+</body>
+</html>

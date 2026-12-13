@@ -7,7 +7,7 @@
 # 지금(3회차 준비): Kafka 3 broker(KRaft) + 토픽 생성 + Kafka UI
 # 다음에 붙일 것: Spark(4회차), Airflow(5회차), Prometheus/Grafana(6회차), FastAPI(7회차)
 #
-# 포트: 9092~9094 Kafka(호스트의 생성기용), 8085 Kafka UI. 모두 127.0.0.1에만 연다.
+# 포트: 9092~9094 Kafka(호스트의 생성기용), 8085 Kafka UI, 8086 실시간 화면(profile live). 모두 127.0.0.1에만 연다.
 # 8080/8081은 다른 주차 컨테이너가 쓰고 있어 피했다.
 name: fabpipe
 
@@ -114,6 +114,71 @@ services:
     environment:
       TZ: Asia/Seoul
     entrypoint: ["python", "/app/generator/fab_sim.py", "--kafka", "kafka-1:29092,kafka-2:29092,kafka-3:29092"]
+
+  # lot 이벤트 수집기: fab.lot-events → storage/raw (JSONL). 다시 켜면 이어서 받는다.
+  #   docker compose run --rm collector              # 지금 끝까지 받고 멈춤
+  #   docker compose run --rm collector --follow     # 계속 받음
+  collector:
+    build: {context: ., dockerfile: generator/Dockerfile}
+    image: fabpipe-generator:latest
+    profiles: [tools]
+    depends_on: [kafka-1, kafka-2, kafka-3]
+    stop_grace_period: 30s
+    volumes: ["./storage:/storage"]
+    entrypoint: ["python", "/app/consumer/collect.py", "--storage", "/storage", "--kafka", "kafka-1:29092,kafka-2:29092,kafka-3:29092"]
+
+  # 토픽 검사 consumer: 유실·중복·순서를 확인하고 끝난다.
+  #   docker compose run --rm checker
+  checker:
+    build: {context: ., dockerfile: generator/Dockerfile}
+    image: fabpipe-generator:latest
+    profiles: [tools]
+    depends_on: [kafka-1, kafka-2, kafka-3]
+    entrypoint: ["python", "/app/consumer/check_consumer.py", "--kafka", "kafka-1:29092,kafka-2:29092,kafka-3:29092"]
+
+  # ---- 실시간 화면 (profile live) ----
+  #   docker compose --profile live up -d --build                 켜기 → http://localhost:8086
+  #   docker stop fab-collector / docker start fab-collector      수집기만 껐다 켜기
+  #   docker start fab-generator                                  끝난 뒤 새로 돌리기
+  #   docker compose --profile live stop generator-live collector-live viewer    이 셋만 끄기
+  # 실제 1초 = 팹 5분. 팹 이틀치(약 10분) 뒤에 저절로 멈춘다. FAB_SPEED, FAB_DAYS 환경 변수로 바꾼다.
+  # collector-live가 도는 동안 위의 collector를 따로 돌리지 않는다(같은 폴더에 겹쳐 저장된다).
+  generator-live:
+    build: {context: ., dockerfile: generator/Dockerfile}
+    image: fabpipe-generator:latest
+    container_name: fab-generator
+    stop_signal: SIGINT
+    profiles: [live]
+    depends_on:
+      kafka-init: {condition: service_completed_successfully}
+    environment:
+      TZ: Asia/Seoul
+    entrypoint: ["python", "/app/generator/fab_sim.py", "--kafka", "kafka-1:29092,kafka-2:29092,kafka-3:29092"]
+    command: ["--speed", "${FAB_SPEED:-300}", "--days", "${FAB_DAYS:-2}"]
+
+  collector-live:
+    build: {context: ., dockerfile: generator/Dockerfile}
+    image: fabpipe-generator:latest
+    container_name: fab-collector
+    profiles: [live]
+    depends_on:
+      kafka-init: {condition: service_completed_successfully}
+    stop_grace_period: 30s
+    volumes: ["./storage:/storage"]
+    entrypoint: ["python", "/app/consumer/collect.py", "--storage", "/storage", "--kafka", "kafka-1:29092,kafka-2:29092,kafka-3:29092"]
+    command: ["--follow", "--flush-sec", "5"]
+
+  viewer:
+    build: {context: ., dockerfile: generator/Dockerfile}
+    image: fabpipe-generator:latest
+    container_name: fab-viewer
+    init: true
+    profiles: [live]
+    depends_on:
+      kafka-init: {condition: service_completed_successfully}
+    ports: ["127.0.0.1:8086:8086"]
+    volumes: ["./storage:/storage:ro"]
+    entrypoint: ["python", "/app/viewer/live.py", "--storage", "/storage", "--kafka", "kafka-1:29092,kafka-2:29092,kafka-3:29092"]
 
 volumes:
   kafka-1-data:

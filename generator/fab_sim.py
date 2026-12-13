@@ -72,7 +72,7 @@ class KafkaSink:
         self.p.poll(0)
 
     def close(self):
-        self.p.flush(30)
+        self.errors += self.p.flush(30)              # 30초 안에 못 보내고 남은 것도 실패로 센다
 
 
 class NullSink:
@@ -109,10 +109,11 @@ class Lot:
 
 
 class Fab:
-    def __init__(self, model, seed, release_scale, t_emit, start_dt, sink, speed):
+    def __init__(self, model, seed, release_scale, t_emit, start_dt, sink, speed, run_id):
         self.m = model
         self.rng = random.Random(seed)
         self.sink, self.speed = sink, speed
+        self.run_id = run_id      # 실행마다 달라야 event_id가 겹치지 않는다
         self.t_emit, self.start_dt = t_emit, start_dt
         self.release_scale = release_scale
         self.events = []          # (시각, 순번, 종류, 내용)
@@ -150,7 +151,7 @@ class Fab:
         if self.t < self.t_emit:
             return
         self.emitted[topic] += 1
-        value["event_id"] = f"{topic[4]}{sum(self.emitted.values()):010d}"
+        value["event_id"] = f"{self.run_id}-{topic[4]}{sum(self.emitted.values()):010d}"
         self.sink.send(topic, key, value)
 
     def lot_base(self, lot, step=None):
@@ -426,8 +427,9 @@ def main():
         model = json.load(f)
     sink = KafkaSink(a.kafka, a.acks) if a.kafka else JsonlSink(a.out) if a.out else NullSink()
     start = datetime.fromisoformat(a.start) if a.start else datetime.now(KST).replace(microsecond=0)
+    run_id = f"{start:%Y%m%dT%H%M%S}"              # 출력 시작 시각 = 이 실행의 이름
     t_emit = a.warmup_days * 1440
-    fab = Fab(model, a.seed, a.release_scale, t_emit, start - timedelta(minutes=t_emit), sink, a.speed)
+    fab = Fab(model, a.seed, a.release_scale, t_emit, start - timedelta(minutes=t_emit), sink, a.speed, run_id)
     until = t_emit + a.days * 1440 if a.days > 0 else math.inf
     w0 = time.time()
     try:
@@ -437,6 +439,7 @@ def main():
     finally:
         sink.close()
     fab.report()
+    print(f"실행 이름(event_id 앞부분): {run_id}", file=sys.stderr)
     if isinstance(sink, KafkaSink):
         print(f"Kafka 전송 실패 {sink.errors}건", file=sys.stderr)
     print(f"걸린 시간 {time.time() - w0:.1f}초", file=sys.stderr)

@@ -6,7 +6,8 @@ SMT2020의 제품별 공정 순서(route)대로 lot을 장비 그룹에 줄 세�
 
 토픽(=출력 이름) 3개
   fab.lot-events    lot 투입(RELEASE), 장비 투입(TRACK_IN), 처리 끝(TRACK_OUT), 재작업(REWORK), 출하(SHIP)
-  fab.measurements  측정 단계에서 나온 측정값 (SMT2020에 없음 → 이 프로그램이 만든 가상 값)
+  fab.measurements  측정 단계에서 나온 측정값. 웨이퍼 한 장 = 기록 한 건
+                    (SMT2020에 없음 → 이 프로그램이 만든 가상 값)
   fab.tool-status   장비 고장(DOWN) / 복구(UP)
 
 예)
@@ -30,7 +31,25 @@ KST = timezone(timedelta(hours=9))
 TRANSPORT = (5.0, 10.0)          # 장비 사이 이동 시간(분) — SMT2020 Transport 시트: 7.5 ± 2.5
 BATCH_TIMEOUT = 120.0            # 배치 장비: 최소 장 수를 못 채워도 가장 오래 기다린 lot이 이만큼 기다리면 출발
 MAX_REWORK = 2                   # 같은 측정 단계에서의 재작업 최대 횟수
+SAMPLE_WAFERS = 3                # 측정 단계에서 lot마다 재는 웨이퍼 수 (처음·가운데·끝 슬롯)
+SITES = 5                        # 웨이퍼 한 장에서 재는 지점 수
 TOPICS = ("fab.lot-events", "fab.measurements", "fab.tool-status")
+
+
+# ----------------------------------------------------------------------------- 이벤트 식별
+def event_id(topic, v):
+    """데이터 안의 값으로 만든 고유 번호. 같은 시드·같은 시작 시각으로 다시 만들면 같은 값이 나온다.
+      lot 이동  lot + 종류 + 단계 + 시각    L0002411-TRACK_OUT-286-20261208T140534485
+      측정      웨이퍼 + 단계 + 시각        L0002411-W13-286-20261208T140534485
+      장비      장비 + 상태 + 시각          DE_BE_65-07-DOWN-20261208T000319296
+    시각은 event_time을 밀리초까지 붙여 쓴 것(시간대는 늘 +09:00이라 뺀다)."""
+    t = v["event_time"][:23].replace("-", "").replace(":", "").replace(".", "")
+    if topic == "fab.lot-events":
+        step = f"-{v['step']}" if "step" in v else ""
+        return f"{v['lot_id']}-{v['event_type']}{step}-{t}"
+    if topic == "fab.measurements":
+        return f"{v['wafer_id']}-{v['step']}-{t}"
+    return f"{v['tool']}-{v['status']}-{t}"
 
 
 # ----------------------------------------------------------------------------- 출력
@@ -112,8 +131,9 @@ class Fab:
     def __init__(self, model, seed, release_scale, t_emit, start_dt, sink, speed, run_id):
         self.m = model
         self.rng = random.Random(seed)
+        self.mrng = random.Random(seed * 1_000_003 + 7)   # 측정값 전용. 측정 방식을 바꿔도 공장 흐름(self.rng)은 그대로
         self.sink, self.speed = sink, speed
-        self.run_id = run_id      # 실행마다 달라야 event_id가 겹치지 않는다
+        self.run_id = run_id      # seq 앞부분. 유실·순서 검사용 일련번호를 실행끼리 구분한다
         self.t_emit, self.start_dt = t_emit, start_dt
         self.release_scale = release_scale
         self.events = []          # (시각, 순번, 종류, 내용)
@@ -151,7 +171,8 @@ class Fab:
         if self.t < self.t_emit:
             return
         self.emitted[topic] += 1
-        value["event_id"] = f"{self.run_id}-{topic[4]}{sum(self.emitted.values()):010d}"
+        value["event_id"] = event_id(topic, value)
+        value["seq"] = f"{self.run_id}-{topic[4]}{sum(self.emitted.values()):010d}"
         self.sink.send(topic, key, value)
 
     def lot_base(self, lot, step=None):
@@ -350,32 +371,50 @@ class Fab:
     def drift_step(self, tool):
         tool.drift = tool.drift * 0.995 + self.rng.gauss(0, 0.03)     # 천천히 흔들리다 제자리로
 
+    @staticmethod
+    def sample_slots(wafers):
+        """측정할 웨이퍼의 슬롯 번호(1부터). 실제 팹에서 흔한 고정 샘플링: 처음·가운데·끝. 25장이면 1, 13, 25."""
+        if wafers <= SAMPLE_WAFERS:
+            return list(range(1, wafers + 1))
+        return sorted({1, (wafers + 1) // 2, wafers})
+
     def measure(self, lot, step, met_tool):
+        """lot에서 웨이퍼 몇 장을 골라 장마다 SITES개 지점을 잰다. 웨이퍼 한 장 = 기록 한 건.
+        한 장이라도 규격을 벗어나면 lot 전체를 이탈로 보고 True를 돌려준다(재작업 판단용)."""
         sp = self.spec(lot.product, step, step["area"])
         src = lot.last_tool
         shift = src.drift if src else 0.0
         if sp["item"] == "defect_count":
             lam = max(0.1, sp["target"] * (1 + max(0.0, shift) * 0.5))
-            sites = [self.poisson(lam / 5) for _ in range(5)]
-            value = sum(sites)
         else:
-            mean = sp["target"] + sp["sigma"] * (shift + self.rng.gauss(0, 1))
-            sites = [round(mean + self.rng.gauss(0, sp["sigma"] * 0.5), 3) for _ in range(5)]
-            value = round(sum(sites) / 5, 3)
-        oos = (sp["usl"] is not None and value > sp["usl"]) or (sp["lsl"] is not None and value < sp["lsl"])
-        self.emit("fab.measurements", lot.id, {
-            "event_time": self.ts(), "lot_id": lot.id, "product": lot.product,
-            "step": step["step"], "step_name": step["name"], "area": step["area"], "tool": met_tool.name,
-            "item": sp["item"], "unit": sp["unit"], "value": value, "site_values": sites,
-            "target": sp["target"], "lsl": sp["lsl"], "usl": sp["usl"],
-            "process_step": src and lot.last_step["step"], "process_step_name": src and lot.last_step["name"],
-            "process_tool": src and src.name, "oos": oos})
-        return oos
+            # lot 평균(장비 드리프트 + lot 간 차이) → 웨이퍼 평균(웨이퍼 간 차이) → 지점 값(웨이퍼 안 차이)
+            lot_mean = sp["target"] + sp["sigma"] * (shift + self.mrng.gauss(0, 0.8))
+        base = {"event_time": self.ts(), "lot_id": lot.id, "product": lot.product}
+        where = {"step": step["step"], "step_name": step["name"], "area": step["area"], "tool": met_tool.name,
+                 "item": sp["item"], "unit": sp["unit"]}
+        lot_oos = False
+        for slot in self.sample_slots(lot.wafers):
+            if sp["item"] == "defect_count":
+                sites = [self.poisson(lam / SITES) for _ in range(SITES)]
+                value = sum(sites)
+            else:
+                w_mean = lot_mean + self.mrng.gauss(0, sp["sigma"] * 0.6)
+                sites = [round(w_mean + self.mrng.gauss(0, sp["sigma"] * 0.5), 3) for _ in range(SITES)]
+                value = round(sum(sites) / SITES, 3)
+            oos = (sp["usl"] is not None and value > sp["usl"]) or (sp["lsl"] is not None and value < sp["lsl"])
+            lot_oos = lot_oos or oos
+            self.emit("fab.measurements", lot.id, {
+                **base, "wafer_id": f"{lot.id}-W{slot:02d}", "slot": slot, **where,
+                "value": value, "site_values": sites,
+                "target": sp["target"], "lsl": sp["lsl"], "usl": sp["usl"],
+                "process_step": src and lot.last_step["step"], "process_step_name": src and lot.last_step["name"],
+                "process_tool": src and src.name, "oos": oos})
+        return lot_oos
 
     def poisson(self, lam):
         l, k, p = math.exp(-lam), 0, 1.0
         while True:
-            p *= self.rng.random()
+            p *= self.mrng.random()
             if p <= l:
                 return k
             k += 1
@@ -439,7 +478,7 @@ def main():
     finally:
         sink.close()
     fab.report()
-    print(f"실행 이름(event_id 앞부분): {run_id}", file=sys.stderr)
+    print(f"실행 이름(seq 앞부분): {run_id}", file=sys.stderr)
     if isinstance(sink, KafkaSink):
         print(f"Kafka 전송 실패 {sink.errors}건", file=sys.stderr)
     print(f"걸린 시간 {time.time() - w0:.1f}초", file=sys.stderr)

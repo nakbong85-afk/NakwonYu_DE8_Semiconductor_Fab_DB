@@ -25,7 +25,8 @@ from confluent_kafka import Consumer, KafkaException, TopicPartition
 
 KST = timezone(timedelta(hours=9))
 FILE = re.compile(r"^(\d{12})-(\d{12})\.jsonl$")
-EVENT_ID = re.compile(r"^\d{8}T\d{6}-l\d{10}$")
+EVENT_ID = re.compile(r"^L\d{7}-[A-Z_]+(-\d+)?-\d{8}T\d{9}$")        # L0002411-TRACK_OUT-286-20261208T140534485
+OLD_EVENT_ID = re.compile(r"^\d{8}T\d{6}-l\d{10}$")                   # 12/15 이전 형식 (Kafka에 7일 남음)
 LOT_ID = re.compile(r"^L\d{7}$")
 
 COMMON = {"event_id": str, "event_type": str, "event_time": str, "lot_id": str, "product": str,
@@ -57,8 +58,9 @@ def check(raw):
             return None, f"필수 필드 없음: {name}"
         if not isinstance(x, typ) or (typ is not bool and isinstance(x, bool)):
             return None, f"타입이 다름: {name}={x!r}"
-    if not EVENT_ID.match(v["event_id"]):
-        return None, f"event_id 형식: {v['event_id']!r}"
+    eid = v["event_id"]
+    if not (OLD_EVENT_ID.match(eid) or (EVENT_ID.match(eid) and eid.startswith(f"{v['lot_id']}-{v['event_type']}-"))):
+        return None, f"event_id 형식: {eid!r}"
     if not LOT_ID.match(v["lot_id"]):
         return None, f"lot_id 형식: {v['lot_id']!r}"
     try:

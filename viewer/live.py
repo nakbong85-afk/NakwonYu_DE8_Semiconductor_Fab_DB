@@ -64,7 +64,7 @@ class State:
         self.latest = None
 
     def add(self, topic, v, kafka_ms):
-        run = v["event_id"].rsplit("-", 1)[0]
+        run = (v.get("seq") or v["event_id"]).rsplit("-", 1)[0]      # 생성기 실행 이름 (12/15 이전에는 event_id 앞부분)
         with self.lock:
             if run < self.run:
                 return                                        # 지난 실행의 기록
@@ -114,7 +114,7 @@ class State:
     def on_met(self, v, t):
         if v["oos"]:
             self.oos += 1
-            self.news.appendleft((t, "oos", f"{v['lot_id']} 측정값 규격 이탈: {v['item']} {v['value']} {v['unit']}"))
+            self.news.appendleft((t, "oos", f"{v.get('wafer_id') or v['lot_id']} 측정값 규격 이탈: {v['item']} {v['value']} {v['unit']}"))
 
     def on_tool(self, v, t):
         if v["status"] == "DOWN":

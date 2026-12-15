@@ -2,8 +2,8 @@
 
 검사 항목
   형식   필수 필드가 다 있는가
-  유실   생성기가 붙인 이벤트 번호(세 토픽 통틀어 1, 2, 3, ...)에 빈 번호가 있는가
-  중복   같은 event_id가 두 번 들어왔는가
+  유실   생성기가 붙인 일련번호 seq(세 토픽 통틀어 1, 2, 3, ...)에 빈 번호가 있는가
+  중복   같은 seq(= 같은 event_id)가 두 번 들어왔는가. 같은 데이터를 다시 보내면 여기에 잡힌다
   순서   같은 key(lot/장비)의 이벤트가 한 파티션에 있고, 번호가 커지는 순서인가
 
 offset은 자동으로 커밋하지 않고, 읽은 묶음을 처리한 뒤에 직접 커밋한다(at-least-once).
@@ -31,7 +31,7 @@ REQUIRED = {
     "fab.measurements": ("event_id", "event_time", "lot_id", "step", "item", "value", "oos", "process_tool"),
     "fab.tool-status": ("event_id", "event_time", "tool", "status"),
 }
-EVENT_ID = re.compile(r"^(?:(?P<run>[0-9T]+)-)?[lmt](?P<no>\d+)$")      # 예: 20261212T120000-l0000000001
+SEQ = re.compile(r"^(?:(?P<run>[0-9T]+)-)?[lmt](?P<no>\d+)$")           # 예: 20261212T120000-l0000000001
 OLD = "(실행 표시 없음)"                                                 # 12/12 이전 형식
 
 
@@ -50,8 +50,10 @@ class Check:
         key = (msg.key() or b"").decode("utf-8")
         try:
             v = json.loads(msg.value())
-            m = EVENT_ID.match(v["event_id"])
+            m = SEQ.match(v.get("seq") or v["event_id"])             # 12/15 이전에는 event_id가 seq 형식
             ok = m and all(f in v for f in REQUIRED[topic]) and v[KEY_FIELD[topic]] == key
+            if ok and topic == "fab.measurements" and "wafer_id" in v:     # 12/15부터: 웨이퍼 한 장 = 한 건
+                ok = str(v["wafer_id"]).startswith(v["lot_id"] + "-W") and isinstance(v.get("slot"), int)
         except (ValueError, KeyError, TypeError):
             ok = False
         if not ok:
@@ -89,7 +91,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--kafka", default="localhost:9092,localhost:9093,localhost:9094")
     ap.add_argument("--group", default=None, help="consumer group. 안 주면 새 이름이라 처음부터 읽는다")
-    ap.add_argument("--run", default=None, help="생성기 실행 하나만 검사 (event_id 앞부분)")
+    ap.add_argument("--run", default=None, help="생성기 실행 하나만 검사 (seq 앞부분)")
     ap.add_argument("--max", type=int, default=0, help="이만큼 읽고 멈춤. 0이면 끝까지")
     a = ap.parse_args()
 

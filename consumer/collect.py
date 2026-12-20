@@ -25,9 +25,10 @@ from confluent_kafka import Consumer, KafkaException, TopicPartition
 
 KST = timezone(timedelta(hours=9))
 FILE = re.compile(r"^(\d{12})-(\d{12})\.jsonl$")
-EVENT_ID = re.compile(r"^L\d{7}-[A-Z_]+(-\d+)?-\d{8}T\d{9}$")        # L0002411-TRACK_OUT-286-20261208T140534485
+LOT = r"L(\d{8}T\d{6}(-\d+)?|\d{7})"                                  # L20261208T003441(-2) · 12/20 이전 L0001658
+EVENT_ID = re.compile(rf"^{LOT}-[A-Z_]+(-\d+)?-\d{{8}}T\d{{9}}$")    # L20261208T003441-TRACK_OUT-286-20261208T140534485
 OLD_EVENT_ID = re.compile(r"^\d{8}T\d{6}-l\d{10}$")                   # 12/15 이전 형식 (Kafka에 7일 남음)
-LOT_ID = re.compile(r"^L\d{7}$")
+LOT_ID = re.compile(rf"^{LOT}$")
 
 COMMON = {"event_id": str, "event_type": str, "event_time": str, "lot_id": str, "product": str,
           "lot_type": str, "priority": int, "wafers": int}

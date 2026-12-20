@@ -5,7 +5,8 @@
 #   docker compose down -v        # 끄고 데이터까지 지우기
 #
 # 지금(3회차 준비): Kafka 3 broker(KRaft) + 토픽 생성 + Kafka UI
-# 다음에 붙일 것: Spark(4회차), Airflow(5회차), Prometheus/Grafana(6회차), FastAPI(7회차)
+# Spark(4회차): docker compose run --rm spark jobs/daily_area.py
+# 다음에 붙일 것: Airflow(5회차), Prometheus/Grafana(6회차), FastAPI(7회차)
 #
 # 포트: 9092~9094 Kafka(호스트의 생성기용), 8085 Kafka UI, 8086 실시간 화면(profile live). 모두 127.0.0.1에만 연다.
 # 8080/8081은 다른 주차 컨테이너가 쓰고 있어 피했다.
@@ -135,6 +136,19 @@ services:
     profiles: [tools]
     depends_on: [kafka-1, kafka-2, kafka-3]
     entrypoint: ["python", "/app/consumer/check_consumer.py", "--kafka", "kafka-1:29092,kafka-2:29092,kafka-3:29092"]
+
+  # Spark 작업 (4차시). 저장된 lot 이벤트 → 중복 제거 → 날짜·공정 구역별 집계 → output/ (Parquet)
+  #   docker compose run --rm spark jobs/daily_area.py                    # 저장된 날짜 전부
+  #   docker compose run --rm spark jobs/daily_area.py --date 2026-12-01  # 하루만
+  spark:
+    image: apache/spark:4.3.0-python3
+    profiles: [tools]
+    user: root                      # 호스트 폴더(output/)에 쓰려고
+    working_dir: /work
+    environment:
+      TZ: Asia/Seoul
+    volumes: ["./jobs:/work/jobs:ro", "./storage:/work/storage:ro", "./output:/work/output"]
+    entrypoint: ["/opt/spark/bin/spark-submit", "--master", "local[*]", "--driver-memory", "3g"]
 
   # ---- 실시간 화면 (profile live) ----
   #   docker compose --profile live up -d --build                 켜기 → http://localhost:8086

@@ -1,6 +1,6 @@
 # 데이터 명세서 초안: lot 이벤트 (`fab.lot-events`) · 측정 (`fab.measurements`)
 
-2026-12-12 작성, 2026-12-15 측정 기록(웨이퍼 단위)을 [6절](#6-측정-기록-fabmeasurements)에 더함.
+2026-12-12 작성, 2026-12-15 측정 기록(웨이퍼 단위)을 [6절](#6-측정-기록-fabmeasurements)에 더함, 2026-12-20 lot 번호를 투입 시각으로 바꿈.
 숫자는 기본 투입량, 시드 42로 만든 팹 하루치를 센 것이다(2026-12-15 생성기로 다시 셈).
 
 **한 줄 설명**: 반도체 팹에서 lot(웨이퍼 25장 묶음)이 들어오고, 공정을 시작하고 끝내고, 나갈 때마다 한 건씩 생기는 기록.
@@ -21,6 +21,7 @@
 ```
 
 뜻: lot L0003133이 87번 습식 식각을 끝냈다. 88번 확산을 600분 안에 시작해야 한다.
+이 기록은 lot 번호를 바꾸기 전(12/15)에 저장된 것이다. 지금 생성기로 만들면 같은 lot이 `L20261125T175645`가 된다.
 종류별 예시는 [`sample/collected.lot-events.sample.jsonl`](../sample/collected.lot-events.sample.jsonl)에 있다.
 
 ### 이벤트 종류
@@ -45,7 +46,7 @@
 | `seq` | string | 생성기 실행 안의 일련번호 `실행 이름-l번호`. 유실·순서 검사용. 12/15 이전 기록에는 없다 | 생성기 |
 | `event_type` | string | 위 표의 5가지 | 생성기 |
 | `event_time` | string (ISO 8601, +09:00) | 팹에서 일이 일어난 시각 | 생성기 |
-| `lot_id` | string | lot 번호. Kafka 메시지 key | 생성기 |
+| `lot_id` | string | lot 번호 = **투입된 팹 시각(초까지).** 예: `L20261120T025432`. 같은 초에 두 번째 lot이면 `-2`를 붙인다. Kafka 메시지 key | 생성기 (12/20부터. 전에는 `L숫자 7자리`라 생성기를 여러 개 돌리면 겹쳤다) |
 | `product` | string | 제품 10종 | `Lotrelease.PRODUCT NAME` |
 | `lot_type` | string | Regular / Hot / SuperHot | `Lotrelease.LOT NAME/TYPE` |
 | `priority` | int | 10 / 20 / 30. 클수록 먼저 처리 | `Lotrelease.PRIORITY` |
@@ -114,7 +115,7 @@
 |---|---|
 | JSON 객체이고, 위 표의 필수 필드가 있고 타입이 맞다 | 빠지면 뒤에서 계산할 수 없다 |
 | `event_type`은 5가지 중 하나 | 모르는 종류는 처리 방법이 없다 |
-| `event_id`는 `lot_id-event_type-…-날짜T시각9자리`이고 이 기록의 `lot_id`·`event_type`과 맞는다. `lot_id`는 `L숫자 7자리` | 중복 제거와 lot 추적의 기준이다. 12/15 이전 형식(`날짜T시각-l숫자 10자리`)도 받는다 |
+| `event_id`는 `lot_id-event_type-…-날짜T시각9자리`이고 이 기록의 `lot_id`·`event_type`과 맞는다. `lot_id`는 `L날짜T시각6자리`(같은 초면 `-2`…) | 중복 제거와 lot 추적의 기준이다. 예전 형식(`event_id` = `날짜T시각-l숫자 10자리`, `lot_id` = `L숫자 7자리`)도 받는다 |
 | `event_time`은 시간대가 붙은 ISO 8601 | 시간대가 없으면 Q-time 계산이 9시간 어긋날 수 있다 |
 | `wafers`는 1 ~ 25, `step`은 1 이상 | lot 하나는 최대 25장이다 |
 | `queue_min`, `process_min`, `cycle_time_hr`은 0 이상 | 시간은 음수가 될 수 없다 |
@@ -150,16 +151,16 @@ lot마다 1·13·25번 슬롯 3장을 고르고(실제 팹에서 흔한 고정 �
 ### 예시 1건
 
 ```json
-{"event_time": "2026-12-08T14:05:34.485+09:00", "lot_id": "L0002411", "product": "Product_6",
- "wafer_id": "L0002411-W13", "slot": 13,
+{"event_time": "2026-12-08T14:05:34.485+09:00", "lot_id": "L20261120T025432", "product": "Product_6",
+ "wafer_id": "L20261120T025432-W13", "slot": 13,
  "step": 286, "step_name": "652_Litho_Met", "area": "Litho_Met", "tool": "Litho_REG_BE_63-03",
  "item": "overlay_nm", "unit": "nm", "value": -6.469, "site_values": [-5.25, -7.136, -6.859, -5.343, -7.756],
  "target": 0.0, "lsl": -6.0, "usl": 6.0, "process_step": 284, "process_step_name": "650_Litho",
  "process_tool": "Litho_BE_110-23", "oos": true,
- "event_id": "L0002411-W13-286-20261208T140534485", "seq": "20261208T000000-m0000030056"}
+ "event_id": "L20261120T025432-W13-286-20261208T140534485", "seq": "20261208T000000-m0000030056"}
 ```
 
-뜻: lot L0002411의 13번 웨이퍼를 286번 단계에서 재 보니 정렬 오차 평균이 -6.469 nm로 규격(±6 nm)을 벗어났다.
+뜻: lot L20261120T025432의 13번 웨이퍼를 286번 단계에서 재 보니 정렬 오차 평균이 -6.469 nm로 규격(±6 nm)을 벗어났다.
 같은 측정에서 1번 웨이퍼(-5.923)는 규격 안, 25번 웨이퍼(-6.307)는 밖이었다. 세 건은 [`sample/fab.measurements.sample.jsonl`](../sample/fab.measurements.sample.jsonl) 4~6번째 줄이다.
 
 ### 필드 (모두 있음)
@@ -171,7 +172,7 @@ lot마다 1·13·25번 슬롯 3장을 고르고(실제 팹에서 흔한 고정 �
 | `event_time` | string (ISO 8601, +09:00) | 측정 시각. 같은 lot의 같은 측정 3건은 값이 같다 |
 | `lot_id` | string | lot 번호. Kafka 메시지 key (같은 lot의 웨이퍼 기록이 한 파티션에 모인다) |
 | `product` | string | 제품 |
-| `wafer_id` | string | `lot_id-W슬롯 2자리`. 예: `L0002411-W13` |
+| `wafer_id` | string | `lot_id-W슬롯 2자리`. 예: `L20261120T025432-W13` |
 | `slot` | int | lot 통(FOUP) 안의 자리 번호. 1 ~ `wafers` |
 | `step`, `step_name`, `area` | int, string, string | 측정 단계 |
 | `tool` | string | 측정 장비 |

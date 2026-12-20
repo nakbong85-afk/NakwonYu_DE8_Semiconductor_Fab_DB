@@ -39,8 +39,8 @@ TOPICS = ("fab.lot-events", "fab.measurements", "fab.tool-status")
 # ----------------------------------------------------------------------------- 이벤트 식별
 def event_id(topic, v):
     """데이터 안의 값으로 만든 고유 번호. 같은 시드·같은 시작 시각으로 다시 만들면 같은 값이 나온다.
-      lot 이동  lot + 종류 + 단계 + 시각    L0002411-TRACK_OUT-286-20261208T140534485
-      측정      웨이퍼 + 단계 + 시각        L0002411-W13-286-20261208T140534485
+      lot 이동  lot + 종류 + 단계 + 시각    L20261120T025432-TRACK_OUT-286-20261208T140534485
+      측정      웨이퍼 + 단계 + 시각        L20261120T025432-W13-286-20261208T140534485
       장비      장비 + 상태 + 시각          DE_BE_65-07-DOWN-20261208T000319296
     시각은 event_time을 밀리초까지 붙여 쓴 것(시간대는 늘 +09:00이라 뺀다)."""
     t = v["event_time"][:23].replace("-", "").replace(":", "").replace(".", "")
@@ -140,6 +140,7 @@ class Fab:
         self.seq = 0
         self.t = 0.0
         self.n_lot = 0
+        self.lot_ids = set()      # 이미 쓴 lot 번호 (같은 초에 두 lot이 나오면 -2를 붙이려고)
         self.emitted = {k: 0 for k in TOPICS}
         self.wip = {}             # lot_id -> Lot
         self.shipped = 0
@@ -209,7 +210,7 @@ class Fab:
         rel = self.m["releases"][i]
         for _ in range(rel["lots_per_release"]):
             self.n_lot += 1
-            lot = Lot(f"L{self.n_lot:07d}", rel, self.m["routes"][rel["route"]], self.t, self.n_lot)
+            lot = Lot(self.new_lot_id(), rel, self.m["routes"][rel["route"]], self.t, self.n_lot)
             self.wip[lot.id] = lot
             self.emit("fab.lot-events", lot.id, {"event_type": "RELEASE", "event_time": self.ts(),
                                                   **self.lot_base(lot), "route_steps": len(lot.route),
@@ -217,6 +218,18 @@ class Fab:
             lot.idx = -1
             self.advance(lot, transport=False)
         self.push(self.t + rel["interval_min"] / self.release_scale, "release", i)
+
+    def new_lot_id(self):
+        """lot 번호 = 투입된 팹 시각(초까지). 예: L20261208T003441
+        생성기마다 1부터 세던 번호(L0001658)는 생성기를 여러 개 돌리면 겹쳐서 바꿨다.
+        보낸 시각이 아니라 팹 시각이라, 같은 시드·같은 시작 시각으로 다시 만들면 같은 번호가 나온다."""
+        base = "L" + (self.start_dt + timedelta(minutes=self.t)).strftime("%Y%m%dT%H%M%S")
+        lot_id, n = base, 1
+        while lot_id in self.lot_ids:            # 같은 초에 두 번째 lot: L20261208T003441-2
+            n += 1
+            lot_id = f"{base}-{n}"
+        self.lot_ids.add(lot_id)
+        return lot_id
 
     def advance(self, lot, transport=True):
         """다음 단계로. 샘플링 확률에 걸리지 않은 측정 단계는 건너뛴다."""

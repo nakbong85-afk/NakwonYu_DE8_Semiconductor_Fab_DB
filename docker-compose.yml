@@ -6,9 +6,10 @@
 #
 # 지금(3회차 준비): Kafka 3 broker(KRaft) + 토픽 생성 + Kafka UI
 # Spark(4회차): docker compose run --rm spark jobs/daily_area.py
-# 다음에 붙일 것: Airflow(5회차), Prometheus/Grafana(6회차), FastAPI(7회차)
+# Airflow(5회차): docker compose --profile airflow up -d --build
+# 다음에 붙일 것: Prometheus/Grafana(6회차), FastAPI(7회차)
 #
-# 포트: 9092~9094 Kafka(호스트의 생성기용), 8085 Kafka UI, 8086 실시간 화면(profile live). 모두 127.0.0.1에만 연다.
+# 포트: 9092~9094 Kafka(호스트의 생성기용), 8085 Kafka UI, 8086 실시간 화면(profile live), 8087 Airflow(profile airflow). 모두 127.0.0.1에만 연다.
 # 8080/8081은 다른 주차 컨테이너가 쓰고 있어 피했다.
 name: fabpipe
 
@@ -150,6 +151,47 @@ services:
     volumes: ["./jobs:/work/jobs:ro", "./storage:/work/storage:ro", "./output:/work/output"]
     entrypoint: ["/opt/spark/bin/spark-submit", "--master", "local[*]", "--driver-memory", "3g"]
 
+  # Airflow (5차시). 날짜를 지정해 수집 → Spark → 건수 확인을 돌린다. DAG: dags/fab_daily.py
+  #   docker compose --profile airflow up -d --build      켜기 → http://localhost:8087
+  #   docker compose --profile airflow stop airflow       끄기 (실행 이력은 볼륨에 남는다)
+  # 혼자 쓰는 로컬 구성이다: 한 컨테이너에서 전부 돌고(standalone, SQLite), 로그인 없이 열린다. 127.0.0.1에만 연다.
+  airflow-init:                     # 다른 컨테이너(root)가 만든 폴더에 Airflow(일반 사용자)도 쓸 수 있게 한다. 한 번 돌고 끝남
+    build: {context: ., dockerfile: airflow/Dockerfile}
+    image: fabpipe-airflow:latest
+    container_name: fab-airflow-init
+    user: root
+    profiles: [airflow]
+    volumes: ["./storage:/work/storage", "./output:/work/output"]
+    entrypoint: ["chmod", "-R", "a+rwX", "/work/storage", "/work/output"]
+
+  airflow:
+    build: {context: ., dockerfile: airflow/Dockerfile}
+    image: fabpipe-airflow:latest
+    container_name: fab-airflow
+    init: true
+    profiles: [airflow]
+    depends_on:
+      kafka-init: {condition: service_completed_successfully}
+      airflow-init: {condition: service_completed_successfully}
+    ports: ["127.0.0.1:8087:8080"]
+    environment:
+      TZ: Asia/Seoul
+      AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/dags
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+      AIRFLOW__CORE__DEFAULT_TIMEZONE: Asia/Seoul
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "true"
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: sqlite:////opt/airflow/state/airflow.db
+      AIRFLOW__LOGGING__BASE_LOG_FOLDER: /opt/airflow/state/logs
+    volumes:
+      - ./dags:/opt/airflow/dags:ro
+      - ./jobs:/work/jobs:ro
+      - ./consumer:/work/consumer:ro
+      - ./storage:/work/storage
+      - ./output:/work/output
+      - airflow-state:/opt/airflow/state
+    command: ["standalone"]
+
   # ---- 실시간 화면 (profile live) ----
   #   docker compose --profile live up -d --build                 켜기 → http://localhost:8086
   #   docker stop fab-collector / docker start fab-collector      수집기만 껐다 켜기
@@ -198,3 +240,4 @@ volumes:
   kafka-1-data:
   kafka-2-data:
   kafka-3-data:
+  airflow-state:

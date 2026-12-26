@@ -8,7 +8,7 @@
 > **Kafka → Spark → 저장 → Airflow**로 흘리고, Q-time 초과·규격 이탈·장비 고장을 바로 잡아내는
 > 파이프라인을 만든 뒤, 투입량을 키워 가며 **어디까지 견디는지 로드 테스트**한다.
 
-## 지금 상태 (2026-12-20)
+## 지금 상태 (2026-12-26)
 
 | 부분 | 상태 |
 |---|---|
@@ -17,9 +17,10 @@
 | Kafka 3 broker + 토픽 3개 + Kafka UI (로컬 Docker) | 완료. 브로커 1대가 멈춰도 유실 0 |
 | 수집기 [`consumer/collect.py`](consumer/collect.py) → 로컬 JSONL | 완료. 품질 검사, 이어받기. 지금은 lot 이동만 저장 |
 | 검사 consumer [`consumer/check_consumer.py`](consumer/check_consumer.py) | 완료. 유실·중복·순서 확인 |
-| **Spark 배치 [`jobs/daily_area.py`](jobs/daily_area.py)** | **완료. 저장된 864,841건 → 중복 제거 823,879건 → 날짜·구역 집계 78행 (Parquet)** |
+| Spark 배치 [`jobs/daily_area.py`](jobs/daily_area.py) | 완료. 저장된 7일치 906,443건 → 중복 제거 865,481건 → 날짜·구역 집계 91행 (Parquet) |
+| **Airflow [`dags/fab_daily.py`](dags/fab_daily.py)** | **완료. 날짜를 받아 수집 → Spark → 건수 확인. 데이터가 없는 날짜는 실패로 끝난다** |
 | 실시간 화면 [`viewer/live.py`](viewer/live.py) | 완료 |
-| Airflow / 로드 테스트 / FastAPI | 다음 |
+| 로드 테스트 / FastAPI | 다음 |
 
 ### 회차별 기록
 
@@ -30,8 +31,8 @@ README는 지금 상태만 적는다. 회차마다 실행한 기록과 건수는
 | 1 | 주제·데이터 선정 | — |
 | 2 | 데이터 · 구성도 · 플랫폼 선정 이유, 수집기 | [데이터 명세서](docs/data-spec.md), [2차시 수집 실행](docs/02-collect-run.md) |
 | 3 | Kafka producer · 메시지 JSON · 토픽, 같은 데이터 다시 보내기 | [3차시 Kafka·다시 보내기](docs/03-kafka-resend.md) |
-| 4 | Spark 처리 · 저장 스키마 · 포맷 | [**4차시 Spark 실행**](docs/04-spark-run.md) |
-| 5 | Airflow DAG · retry/backoff · 스케줄 | |
+| 4 | Spark 처리 · 저장 스키마 · 포맷 | [4차시 Spark 실행](docs/04-spark-run.md) |
+| 5 | Airflow DAG, 날짜별 실행, 빈 날짜 확인 | [**5차시 Airflow 실행**](docs/05-airflow-run.md) |
 | 6 | 로드 테스트 · fallback/alert · 지연 측정 | 브로커 장애 시험만 미리 해 봄 |
 | 7 | (선택) FastAPI 서빙 | |
 | 8 | 최종 발표 | |
@@ -40,7 +41,7 @@ README는 지금 상태만 적는다. 회차마다 실행한 기록과 건수는
 
 ## 실행
 
-Docker Desktop만 있으면 된다. Python, Java, Spark는 이미지 안에 있다.
+Docker Desktop만 있으면 된다. Python, Java, Spark, Airflow는 이미지 안에 있다.
 
 ```bash
 docker compose --profile tools build                       # 1. 생성기·수집기 이미지 (처음 한 번, 코드를 고쳤을 때)
@@ -49,9 +50,10 @@ docker compose run --rm collector --follow                 # 3. 수집기 켜기
 docker compose run --rm generator --speed 0 --days 1       # 4. 팹 하루치를 최대 속도로 Kafka에 보내기
 docker compose run --rm spark jobs/daily_area.py           # 5. Spark: 중복 제거 → 날짜·구역 집계 → output/ (Parquet)
 docker compose run --rm spark jobs/daily_area.py --date 2026-12-01   #    하루만
+docker compose --profile airflow up -d --build             # 6. Airflow (http://localhost:8087): 3·5번을 날짜마다 대신 돌린다
 docker compose run --rm checker                            # (검사) Kafka 토픽의 유실·중복·순서
 docker compose --profile live up -d --build                # (화면) 실시간 화면 http://localhost:8086
-docker compose --profile live down                         # 전부 끄기 (데이터는 볼륨에 남는다)
+docker compose --profile live --profile airflow down       # 전부 끄기 (데이터는 볼륨에 남는다)
 ```
 
 - 생성기 옵션: `--warmup-days`(출력 전 팹 채우기, 기본 60), `--days`(출력할 팹 일수, 0=끝없이),
@@ -70,7 +72,7 @@ docker compose --profile live down                         # 전부 끄기 (데�
 | `output/rejected/lot-events/date=…/` | Spark 규칙 검사에서 거부한 행 (JSON) |
 | `output/runs.csv` | Spark 실행마다 건수 한 줄 |
 
-`storage/`와 `output/`은 GitHub에 올리지 않는다(원본 394 MB). 건수와 결과는 [4차시 기록](docs/04-spark-run.md)에 있다.
+`storage/`와 `output/`은 GitHub에 올리지 않는다(원본 약 400 MB). 건수와 결과는 [4차시](docs/04-spark-run.md)·[5차시](docs/05-airflow-run.md) 기록에 있다.
 
 ## 파이프라인 흐름
 
@@ -88,18 +90,19 @@ flowchart TB
     SB ==> PQ[("Parquet<br/>output/daily_area/date=…")]
     S --> P[("Parquet<br/>원본 · 이력")]
     S --> PG[("PostgreSQL<br/>최신 상태 · 집계")]
-    P --> AF["Airflow<br/>일일 리포트 · 재처리"]
-    PQ --> AF
+    AF["Airflow fab_daily<br/>날짜마다 수집 → Spark → 건수 확인"] ==>|"1. 실행"| C
+    AF ==>|"2. --date 날짜"| SB
+    PQ ==>|"3. 건수 확인"| AF
     PG --> API["FastAPI<br/>조회 API"]
     PG --> DASH["대시보드"]
     LT["로드 테스트<br/>투입량 ×N · 브로커 장애"] -.-> G
 
     classDef done fill:#FBEBD0,stroke:#E8A33D,color:#101A2B
-    class X,M,G,K,C,R,V,SB,PQ done
+    class X,M,G,K,C,R,V,SB,PQ,AF done
 ```
 
-**노란 칸과 굵은 화살표가 지금 실제로 돌아가는 경로다**: 엑셀 → 모델 → 생성기 → Kafka → 수집기 → 로컬 JSONL → Spark 배치 → Parquet, 그리고 Kafka → 실시간 화면.
-나머지(스트리밍 처리, PostgreSQL, Airflow, FastAPI)는 앞으로 만든다.
+**노란 칸과 굵은 화살표가 지금 실제로 돌아가는 경로다**: 엑셀 → 모델 → 생성기 → Kafka → 수집기 → 로컬 JSONL → Spark 배치 → Parquet, 그리고 Kafka → 실시간 화면. 수집과 Spark는 Airflow가 날짜마다 순서대로 부른다.
+나머지(스트리밍 처리, PostgreSQL, FastAPI)는 앞으로 만든다.
 
 - 원본 JSONL은 받은 그대로 둔다(중복 포함). 처리 코드가 틀려도 원본에서 다시 돌릴 수 있게 하기 위해서다.
 - 중복 제거와 집계는 Spark 배치가 날짜 단위로 한다. 날짜 단위라 Airflow가 날짜마다 부르고, 실패한 날만 다시 돌리기 쉽다.
@@ -112,7 +115,7 @@ flowchart TB
 | 처리 (지금) | `event_id` 중복 제거, 날짜·공정 구역별 집계 | Spark 4.3 배치 (PySpark, Docker) | 날짜 폴더 단위로 덮어써서 몇 번 돌려도 같은 결과. 데이터가 커져도 같은 코드로 나눠 처리한다 |
 | 처리 (다음) | Q-time 판정, 규격 이탈·고장 감지, 시간 창 집계 | Spark Structured Streaming | TRACK_OUT과 다음 TRACK_IN을 짝 맞추려면 상태 유지가 필요하다. 체크포인트로 이어서 재시작. 배치와 같은 코드로 쓴다 |
 | 저장 | 원본·이력 / 최신 상태 | Parquet + PostgreSQL | Parquet: 열 저장·압축이라 이력 분석에 싸다. PostgreSQL: 대시보드와 API가 "지금 상태"를 바로 조회 |
-| 오케스트레이션 | 일일 리포트, 실패 구간 재처리 | Airflow (로컬) | 의존성·재시도·backoff·실행 이력을 관리. cron에는 재시도와 실패 기록이 없다 |
+| 오케스트레이션 | 날짜마다 수집 → Spark → 건수 확인, 한 날짜만 다시 실행 | Airflow 3.4 (Docker) | 순서·재시도·실행 이력을 관리. cron에는 재시도와 실패 기록이 없다 |
 | 로드 테스트·모니터링 | 투입량을 늘리며 지연·유실 측정, 브로커 장애 | 생성기 `--release-scale`, Kafka 지표 | 같은 생성기로 부하를 정확히 몇 배로 올릴 수 있다 |
 | 서빙 (선택) | 최신 상태·알림 조회 | FastAPI | 가볍고 문서(Swagger)가 자동으로 생긴다 |
 | 실행 환경 | 전체 기동 | Docker Compose | 명령 하나로 전부 뜨고 누가 돌려도 같다. 비용이 들지 않는다 |
@@ -129,6 +132,7 @@ flowchart TB
 | 중복 제거 | `event_id` 기준 `dropDuplicates` |
 | 집계 | **하루 동안 공정 구역마다 끝난 처리 수·웨이퍼 수·lot 수, 평균 대기·처리 시간, 재작업 수를 센다** |
 | 출력 | `output/daily_area/date=YYYY-MM-DD/` Parquet. 날짜는 `event_time`(KST) 기준 |
+| 빈 날짜 | 입력이 0건이면 저장하지 않고 실패로 끝낸다(이유를 로그에 남김) |
 | 다시 돌리기 | 덮어쓰기(`partitionOverwriteMode=dynamic`): 이번에 만든 날짜 폴더만 바꾼다. 같은 입력이면 같은 결과 |
 | 규칙 위반 | 스키마대로 안 읽힘, `event_id`·`event_time` 없음, 모르는 종류 → `output/rejected/` (이유 포함) |
 
@@ -145,13 +149,37 @@ flowchart TB
 | `reworks` | long | 재작업 수 |
 | `date` | date | 폴더 이름 (`date=2026-12-01`) |
 
-결과 요약 (2026-12-20, [자세히](docs/04-spark-run.md)):
+결과 요약 (4차시 6일치, [자세히](docs/04-spark-run.md)):
 
 | 입력 | 거른 뒤 | 집계 행 | 같은 입력으로 다시 실행 |
 |---:|---:|---:|---|
 | 864,841 | 823,879 | 78 (6일 × 13구역) | 864,841 / 823,879 / 78 그대로, 값 차이 0행 |
 
 예: 2026-12-01 확산로(Diffusion)는 처리 782건, 평균 대기 367분으로 가장 오래 기다린다(여러 lot을 모아 굽는 배치 장비).
+
+## Airflow: 날짜마다 돌리기
+
+[`dags/fab_daily.py`](dags/fab_daily.py), 화면 http://localhost:8087
+
+| 항목 | 내용 |
+|---|---|
+| DAG | `fab_daily`. 날짜를 지정해 수동으로 실행한다(스케줄 없음) |
+| task 순서 | `collect`(Kafka에 새로 쌓인 것을 파일로) → `spark`(그 날짜만 중복 제거·집계) → `check`(건수 확인) |
+| 날짜 | Airflow의 **logical date**를 KST 날짜로 바꿔 `spark` task의 `--date`로 넘긴다. 코드에 날짜를 적지 않는다 |
+| 시간대 | **KST**. `event_time`과 출력 폴더 `date=`도 KST다. UTC 날짜인 `{{ ds }}`는 쓰지 않는다 |
+| 빈 날짜 | 입력이 0건이면 `spark`가 **실패**하고 이유가 로그에 남는다 |
+| 건수 확인 | 거른 뒤가 입력보다 많거나 집계가 비면 `check`가 실패한다 |
+| 재시도 | `collect`만 2번(30초부터 간격을 늘려 가며). `spark`는 다시 돌려도 같은 결과라 하지 않는다 |
+| 다시 실행 | 화면에서 그 날짜의 실행을 Clear. 그 날짜 폴더만 새로 써진다 |
+
+결과 요약 (2026-12-26, [자세히](docs/05-airflow-run.md)):
+
+| 논리적 날짜 | Airflow 결과 | 입력 | 거른 뒤 | 집계 행 |
+|---|---|---:|---:|---:|
+| 2026-12-01 | 성공 | 81,924 | 40,962 | 13 |
+| 2026-12-01 (Clear 후) | 성공 | 81,924 | 40,962 | 13 |
+| 2026-12-02 | 성공 | 41,602 | 41,602 | 13 |
+| 2026-12-26 (데이터 없음) | 실패 | 0 | – | – |
 
 ## 데이터
 
@@ -310,6 +338,7 @@ docker compose --profile live stop generator-live collector-live viewer    # 이
 | 잘못된 메시지가 섞임 | `storage/rejected/`로 떼어 두고 수집은 계속한다 | 시험함 |
 | 수집기가 7일 넘게 멈춤 | Kafka에서 지워진 구간은 받을 수 없다. 놓친 건수를 로그에 남기고 남은 것부터 받는다 | 시험하지 않음 |
 | Spark 작업을 같은 날짜로 다시 돌림 | 그 날짜 폴더만 덮어쓴다. 건수가 두 배가 되지 않는다 | 시험함 ([4차시](docs/04-spark-run.md#다시-돌려도-같은-결과)) |
+| 데이터가 없는 날짜를 돌림 | Spark 작업이 실패로 끝나고 이유가 로그에 남는다 | 시험함 ([5차시](docs/05-airflow-run.md#데이터가-없는-날짜)) |
 | 브로커 2대가 멈춤 | 쓰기가 멈춘다. 생성기가 로컬에 쌓아 뒀다 다시 보내는 방법을 6회차에 검토한다 | 시험하지 않음 |
 
 ## 생성기 규칙 요약

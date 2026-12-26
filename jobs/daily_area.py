@@ -109,7 +109,12 @@ def main():
                 F.sum(F.when(F.col("event_type") == "REWORK", 1).otherwise(0)).alias("reworks"))
            )
 
-    n_in, n_bad, n_good, n_dedup = raw.count(), bad.count(), good.count(), dedup.count()
+    n_in = raw.count()
+    if n_in == 0:                                       # 빈 날짜를 "성공"으로 넘기지 않는다. 저장도 하지 않고 실패로 끝낸다
+        spark.stop()
+        sys.exit(f"[실패] {a.date or '전체'}: 입력이 0건입니다. {a.input} 에 이 날짜(event_time, KST)의 기록이 없습니다. "
+                 "수집이 됐는지, 날짜가 맞는지 확인하세요.")
+    n_bad, n_good, n_dedup = bad.count(), good.count(), dedup.count()
     agg = agg.cache()
     n_agg = agg.count()
 

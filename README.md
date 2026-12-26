@@ -15,9 +15,10 @@
 | 데이터: SMT2020 엑셀 → `model/lvhm.json` | 완료 |
 | 생성기 [`generator/fab_sim.py`](generator/fab_sim.py) | 완료. 이산 사건 시뮬레이션, 팹 61일을 약 10초에 계산. 측정은 웨이퍼 단위, lot 번호는 투입 시각 |
 | Kafka 3 broker + 토픽 3개 + Kafka UI (로컬 Docker) | 완료. 브로커 1대가 멈춰도 유실 0 |
-| 수집기 [`consumer/collect.py`](consumer/collect.py) → 로컬 JSONL | 완료. 품질 검사, 이어받기. 지금은 lot 이동만 저장 |
+| 수집기 [`consumer/collect.py`](consumer/collect.py) → 로컬 JSONL | 완료. 품질 검사, 이어받기. lot 이동과 장비 고장 기록을 저장(측정은 아직) |
 | 검사 consumer [`consumer/check_consumer.py`](consumer/check_consumer.py) | 완료. 유실·중복·순서 확인 |
 | Spark 배치 [`jobs/daily_area.py`](jobs/daily_area.py) | 완료. 저장된 7일치 906,443건 → 중복 제거 865,481건 → 날짜·구역 집계 91행 (Parquet) |
+| Spark 배치 [`jobs/daily_tool.py`](jobs/daily_tool.py) | 완료. 장비 고장 기록 → 구역별 고장 횟수·멈춘 시간. 12/1, 12/2 이틀치 |
 | **Airflow [`dags/fab_daily.py`](dags/fab_daily.py)** | **완료. 날짜를 받아 수집 → Spark → 건수 확인. 데이터가 없는 날짜는 실패로 끝난다** |
 | 실시간 화면 [`viewer/live.py`](viewer/live.py) | 완료 |
 | 로드 테스트 / FastAPI | 다음 |
@@ -37,7 +38,7 @@ README는 지금 상태만 적는다. 회차마다 실행한 기록과 건수는
 | 7 | (선택) FastAPI 서빙 | |
 | 8 | 최종 발표 | |
 
-발표 피드백과 반영: [docs/feedback.md](docs/feedback.md) (3회차 웨이퍼 구분, 4회차 lot 번호 겹침)
+발표 피드백과 반영: [docs/feedback.md](docs/feedback.md) (3회차 웨이퍼 구분, 4회차 lot 번호 겹침, 5회차 장비 데이터)
 
 ## 실행
 
@@ -67,10 +68,12 @@ docker compose --profile live --profile airflow down       # 전부 끄기 (데�
 | 저장 위치 | 내용 |
 |---|---|
 | `storage/raw/fab.lot-events/p<파티션>/<첫 offset>-<끝 offset>.jsonl` | 수집기가 받은 그대로 (중복 포함) |
+| `storage/raw/fab.tool-status/…` | 장비 고장·복구 기록. 모양은 위와 같다 |
 | `storage/rejected/` | 수집기가 거부한 메시지와 이유 |
 | `output/daily_area/date=YYYY-MM-DD/` | Spark 집계 (Parquet) |
 | `output/rejected/lot-events/date=…/` | Spark 규칙 검사에서 거부한 행 (JSON) |
-| `output/runs.csv` | Spark 실행마다 건수 한 줄 |
+| `output/daily_tool/date=YYYY-MM-DD/` | 장비 고장 집계 (Parquet) |
+| `output/runs.csv`, `output/runs_tool.csv` | Spark 실행마다 건수 한 줄 |
 
 `storage/`와 `output/`은 GitHub에 올리지 않는다(원본 약 400 MB). 건수와 결과는 [4차시](docs/04-spark-run.md)·[5차시](docs/05-airflow-run.md) 기록에 있다.
 
@@ -86,8 +89,8 @@ flowchart TB
     K ==>|"JSON 그대로 + offset"| C["수집기 collect.py<br/>품질 검사 · 이어받기"]
     C ==> R[("로컬 파일 JSONL<br/>storage/raw · rejected")]
     K ==>|"읽기만"| V["실시간 화면 live.py<br/>localhost:8086"]
-    R ==> SB["Spark 배치 daily_area.py<br/>event_id 중복 제거 · 날짜×구역 집계"]
-    SB ==> PQ[("Parquet<br/>output/daily_area/date=…")]
+    R ==> SB["Spark 배치 daily_area.py · daily_tool.py<br/>event_id 중복 제거 · 날짜×구역 집계"]
+    SB ==> PQ[("Parquet<br/>output/daily_area · daily_tool")]
     S --> P[("Parquet<br/>원본 · 이력")]
     S --> PG[("PostgreSQL<br/>최신 상태 · 집계")]
     AF["Airflow fab_daily<br/>날짜마다 수집 → Spark → 건수 확인"] ==>|"1. 실행"| C
@@ -165,11 +168,12 @@ flowchart TB
 |---|---|
 | DAG | `fab_daily`. 날짜를 지정해 수동으로 실행한다(스케줄 없음) |
 | task 순서 | `collect`(Kafka에 새로 쌓인 것을 파일로) → `spark`(그 날짜만 중복 제거·집계) → `check`(건수 확인) |
-| 날짜 | Airflow의 **logical date**를 KST 날짜로 바꿔 `spark` task의 `--date`로 넘긴다. 코드에 날짜를 적지 않는다 |
+| 장비 기록 | 같은 순서로 따로 간다: `collect_tool` → `spark_tool` → `check_tool`. 한쪽이 실패해도 다른 쪽은 끝까지 간다 |
+| 날짜 | Airflow의 **logical date**를 KST 날짜로 바꿔 `spark`·`spark_tool` task의 `--date`로 넘긴다. 코드에 날짜를 적지 않는다 |
 | 시간대 | **KST**. `event_time`과 출력 폴더 `date=`도 KST다. UTC 날짜인 `{{ ds }}`는 쓰지 않는다 |
-| 빈 날짜 | 입력이 0건이면 `spark`가 **실패**하고 이유가 로그에 남는다 |
+| 빈 날짜 | 입력이 0건이면 `spark`(장비는 `spark_tool`)가 **실패**하고 이유가 로그에 남는다 |
 | 건수 확인 | 거른 뒤가 입력보다 많거나 집계가 비면 `check`가 실패한다 |
-| 재시도 | `collect`만 2번(30초부터 간격을 늘려 가며). `spark`는 다시 돌려도 같은 결과라 하지 않는다 |
+| 재시도 | `collect`·`collect_tool`만 2번(30초부터 간격을 늘려 가며). `spark`는 다시 돌려도 같은 결과라 하지 않는다 |
 | 다시 실행 | 화면에서 그 날짜의 실행을 Clear. 그 날짜 폴더만 새로 써진다 |
 
 결과 요약 (2026-12-26, [자세히](docs/05-airflow-run.md)):
@@ -180,6 +184,12 @@ flowchart TB
 | 2026-12-01 (Clear 후) | 성공 | 81,924 | 40,962 | 13 |
 | 2026-12-02 | 성공 | 41,602 | 41,602 | 13 |
 | 2026-12-26 (데이터 없음) | 실패 | 0 | – | – |
+
+### 장비 고장 집계
+
+[`jobs/daily_tool.py`](jobs/daily_tool.py). 구역마다 `downs`(고장 횟수), `tools_down`(멈춘 적 있는 장비 수), `down_min`(그날 0시~24시 안에서 멈춘 시간 합, 분)을 센다.
+
+확산로(Diffusion)는 12/2에 멈춘 시간이 12/1의 네 배 가까이 되었지만 평균 대기는 367분으로 그대로다. 이틀만 보면 긴 대기는 고장으로 설명되지 않는다. [자세히](docs/feedback.md#5회차-장비-데이터도-넣어-보기-2026-12-26-반영)
 
 ## 데이터
 

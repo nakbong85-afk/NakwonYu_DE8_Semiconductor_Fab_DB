@@ -1,4 +1,4 @@
-"""lot 이벤트 수집기: Kafka 토픽 fab.lot-events 를 읽어 로컬 JSONL 파일로 저장한다.
+"""수집기: Kafka 토픽(기본 fab.lot-events, --topic fab.tool-status)을 읽어 로컬 JSONL 파일로 저장한다.
 
   저장  storage/raw/<토픽>/p<파티션>/<첫 offset>-<끝 offset>.jsonl        품질 규칙을 지킨 메시지
   거절  storage/rejected/<토픽>/p<파티션>/<첫 offset>-<끝 offset>.jsonl   어긴 메시지. 이유와 원문을 남긴다
@@ -43,8 +43,38 @@ REQUIRED = {                                  # event_type -> 공통 필드에 �
 }
 
 
+TOOL = {"event_id": str, "event_time": str, "tool": str, "toolgroup": str, "area": str, "status": str, "reason": str}
+
+
+def check_tool(raw):
+    """fab.tool-status: 장비 고장(DOWN)·복구(UP). (메시지, None) 또는 (None, 어긴 이유)."""
+    try:
+        v = json.loads(raw)
+    except (ValueError, TypeError):
+        return None, "JSON이 아님"
+    if not isinstance(v, dict):
+        return None, "JSON 객체가 아님"
+    for name, typ in TOOL.items():
+        if not isinstance(v.get(name), typ):
+            return None, f"필수 필드 없음 또는 타입이 다름: {name}={v.get(name)!r}"
+    if v["status"] not in ("DOWN", "UP"):
+        return None, f"모르는 status: {v['status']!r}"
+    try:
+        if datetime.fromisoformat(v["event_time"]).tzinfo is None:
+            return None, f"event_time에 시간대 없음: {v['event_time']!r}"
+    except ValueError:
+        return None, f"event_time 형식: {v['event_time']!r}"
+    t = re.sub(r"[-:.]", "", v["event_time"][:23])
+    if v["event_id"] != f"{v['tool']}-{v['status']}-{t}":
+        return None, f"event_id가 내용과 다름: {v['event_id']!r}"
+    d = v.get("down_min")
+    if v["status"] == "UP" and (not isinstance(d, NUM) or isinstance(d, bool) or d < 0):
+        return None, f"down_min(멈춘 시간, 0 이상): {d!r}"
+    return v, None
+
+
 def check(raw):
-    """(메시지, None) 또는 (None, 어긴 이유). 규칙 설명은 docs/data-spec.md 4절."""
+    """fab.lot-events. (메시지, None) 또는 (None, 어긴 이유). 규칙 설명은 docs/data-spec.md 4절."""
     try:
         v = json.loads(raw)
     except (ValueError, TypeError):
@@ -82,10 +112,14 @@ def check(raw):
     return v, None
 
 
+CHECKS = {"fab.lot-events": check, "fab.tool-status": check_tool}
+
+
 class Store:
     """파티션 하나의 묶음을 모았다가 파일로 쓴다."""
 
     def __init__(self, root, topic, part):
+        self.check = CHECKS[topic]
         self.dirs = {k: os.path.join(root, k, topic, f"p{part}") for k in ("raw", "rejected")}
         for d in self.dirs.values():
             os.makedirs(d, exist_ok=True)
@@ -101,7 +135,7 @@ class Store:
         off = msg.offset()
         self.first = off if self.first is None else self.first
         self.last = off
-        v, why = check(msg.value())
+        v, why = self.check(msg.value())
         if why is None:
             t = datetime.fromtimestamp(msg.timestamp()[1] / 1000, KST).isoformat(timespec="milliseconds")
             v.update(kafka_partition=msg.partition(), kafka_offset=off, kafka_time=t)
@@ -135,7 +169,7 @@ class Store:
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--kafka", default="localhost:9092,localhost:9093,localhost:9094")
-    ap.add_argument("--topic", default="fab.lot-events")
+    ap.add_argument("--topic", default="fab.lot-events", choices=sorted(CHECKS))
     ap.add_argument("--storage", default="storage")
     ap.add_argument("--follow", action="store_true", help="끝까지 받은 뒤에도 새 메시지를 계속 기다린다")
     ap.add_argument("--since", default=None, help="저장된 파일이 없는 파티션은 이 시각(KST) 뒤에 들어온 것부터 받는다")
@@ -230,7 +264,7 @@ def main():
     finally:
         flush(parts)                                        # 여기까지 받은 것은 남긴다
         c.close()
-        log(f"끝 결과={result} 저장={saved} 실패={failed} 소요={time.time() - t0:.1f}초")
+        log(f"끝 토픽={a.topic} 결과={result} 저장={saved} 실패={failed} 소요={time.time() - t0:.1f}초")
         log_file.close()
     sys.exit(1 if result.startswith("오류") else 0)
 

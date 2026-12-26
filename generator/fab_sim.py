@@ -473,11 +473,15 @@ def main():
     ap.add_argument("--out", default=None, help="JSONL로 쓸 폴더")
     ap.add_argument("--kafka", default=None, help="Kafka bootstrap 주소 (예: localhost:9092)")
     ap.add_argument("--acks", default="all")
+    ap.add_argument("--only", nargs="+", choices=TOPICS, help="이 토픽만 내보낸다. 지난 날짜의 한 토픽만 다시 채울 때 (다른 토픽을 중복으로 보내지 않게)")
     a = ap.parse_args()
 
     with open(a.model, encoding="utf-8") as f:
         model = json.load(f)
     sink = KafkaSink(a.kafka, a.acks) if a.kafka else JsonlSink(a.out) if a.out else NullSink()
+    if a.only:
+        send = sink.send
+        sink.send = lambda topic, key, value: send(topic, key, value) if topic in a.only else None
     start = datetime.fromisoformat(a.start) if a.start else datetime.now(KST).replace(microsecond=0)
     run_id = f"{start:%Y%m%dT%H%M%S}"              # 출력 시작 시각 = 이 실행의 이름
     t_emit = a.warmup_days * 1440
@@ -492,6 +496,8 @@ def main():
         sink.close()
     fab.report()
     print(f"실행 이름(seq 앞부분): {run_id}", file=sys.stderr)
+    if a.only:
+        print(f"내보낸 토픽은 {', '.join(a.only)} 뿐 (위 건수는 만든 수)", file=sys.stderr)
     if isinstance(sink, KafkaSink):
         print(f"Kafka 전송 실패 {sink.errors}건", file=sys.stderr)
     print(f"걸린 시간 {time.time() - w0:.1f}초", file=sys.stderr)
